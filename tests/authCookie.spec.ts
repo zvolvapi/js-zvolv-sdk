@@ -58,11 +58,37 @@ describe('11955 cookie login: helpers', () => {
     expect(isAuthCookieMode(null)).to.equal(false);
   });
 
-  it('fromConfig sets the mode from AUTH_COOKIE_ENABLED', () => {
-    ZvolvClient.fromConfig({ HOST: 'acme.zvolv.in', AUTH_COOKIE_ENABLED: 'true' });
-    expect(getAuthCookieMode()).to.equal(true);
-    ZvolvClient.fromConfig({ HOST: 'acme.zvolv.in' });
+  it('fromConfig sets the mode per client, never for other clients or the page (issue 7)', () => {
+    const on = ZvolvClient.fromConfig({ HOST: 'acme.zvolv.in', AUTH_COOKIE_ENABLED: 'true' });
+    const off = ZvolvClient.fromConfig({ HOST: 'acme.zvolv.in' });
+    expect(on.authCookieMode).to.equal(true);
+    expect(off.authCookieMode).to.equal(false);
     expect(getAuthCookieMode()).to.equal(false);
+    // a client without its own setting follows the page-wide one
+    const plain = new ZvolvClient('acme.zvolv.in');
+    ZvolvClient.setAuthCookieMode(true);
+    expect(plain.authCookieMode).to.equal(true);
+    expect(off.authCookieMode).to.equal(false);
+    plain.setAuthCookieMode(false);
+    expect(plain.authCookieMode).to.equal(false);
+  });
+
+  it('a client with cookie mode off sends its token even when another client is on (issue 7)', async () => {
+    const on = ZvolvClient.fromConfig({ HOST: 'acme.zvolv.in', AUTH_COOKIE_ENABLED: 'true' });
+    const off = ZvolvClient.fromConfig({ HOST: 'acme.zvolv.in' });
+    const sent: Record<string, any> = {};
+    for (const [name, c] of [['on', on], ['off', off]] as const) {
+      const http = (c as any).httpClient;
+      http.defaults.adapter = async (config: any) => {
+        const h = config.headers;
+        sent[name] = { headers: typeof h.toJSON === 'function' ? h.toJSON() : { ...h }, withCredentials: config.withCredentials };
+        return { data: {}, status: 200, statusText: 'OK', headers: {}, config };
+      };
+      await http.get('/api/v1/x', { headers: { Authorization: 'Bearer undefined' } });
+    }
+    expect(sent.on.headers.Authorization).to.equal(undefined);
+    expect(sent.on.withCredentials).to.equal(true);
+    expect(sent.off.headers.Authorization).to.equal('Bearer undefined');
   });
 
   it('reads the CSRF cookie', () => {

@@ -35,6 +35,7 @@ import {
   isSessionGoneCode,
   setAuthCookieMode,
 } from "./helpers/authCookie";
+import { API_URLS_LEGACY } from "./helpers/constants";
 import WorkspaceModule from "./modules/workspace";
 import AnalyticsModule from "./modules/analytics";
 import FormModule from "./modules/forms";
@@ -54,6 +55,22 @@ export class ZvolvClient {
 
   private sessionGuardInstalled = false;
 
+  /** 11955: this client's cookie login setting; undefined = the page-wide setting. */
+  private cookieModeSetting?: boolean;
+
+  /** True when cookie login (AUTH_COOKIE_ENABLED) is on for this client. */
+  get authCookieMode(): boolean {
+    return this.cookieModeSetting ?? getAuthCookieMode();
+  }
+
+  /**
+   * Turns cookie login on or off for this client only (other clients keep theirs);
+   * undefined = follow the page-wide setting (ZvolvClient.setAuthCookieMode).
+   */
+  setAuthCookieMode(enabled: boolean | undefined): void {
+    this.cookieModeSetting = enabled === undefined ? undefined : enabled === true;
+  }
+
   /**
    * True on workspaces whose config.json has AUTHENTICATION "PRIVATE": media URLs then
    * need ?jwt=<token> to load (zvolv-web getMediaURL). Set by fromConfig, or by hand.
@@ -69,13 +86,13 @@ export class ZvolvClient {
     this.httpClient = axios.create({ baseURL: ZvolvClient.baseUrl(host, ssl) });
     // 11955 cookie login (no-op unless AUTH_COOKIE_ENABLED): no fake token headers, cookies + CSRF
     // on own-host requests.
-    this.httpClient.interceptors.request.use((config) => applyCookieAuth(config, this.baseURL));
+    this.httpClient.interceptors.request.use((config) => applyCookieAuth(config, this.baseURL, this.authCookieMode));
     // 11955 cookie mode: REFRESH_LOGIN_TOKEN means the server already renewed the token in the
     // cookie; never store new_login_token, just send the request once more.
     this.httpClient.interceptors.response.use((response) => {
       const config: any = response?.config;
       if (
-        getAuthCookieMode() &&
+        this.authCookieMode &&
         config &&
         !config.__zvRefreshRetried &&
         response?.data?.error &&
@@ -88,7 +105,10 @@ export class ZvolvClient {
     });
   }
 
-  /** Turns cookie login (AUTH_COOKIE_ENABLED) on or off; fromConfig does it from config.json. */
+  /**
+   * Turns cookie login (AUTH_COOKIE_ENABLED) on or off for the whole page: used by every client
+   * without a setting of its own (fromConfig gives the client its own from config.json).
+   */
   static setAuthCookieMode(enabled: boolean): void {
     setAuthCookieMode(enabled);
   }
@@ -113,8 +133,9 @@ export class ZvolvClient {
     AUTHENTICATION?: string;
     AUTH_COOKIE_ENABLED?: boolean | string;
   }): ZvolvClient {
-    setAuthCookieMode(isAuthCookieMode(cfg));
     const client = ZvolvClient.clientFromConfig(cfg);
+    // 11955: this client only; other clients on the page keep their own setting
+    client.setAuthCookieMode(isAuthCookieMode(cfg));
     client.privateMedia = String(cfg?.AUTHENTICATION ?? "").toUpperCase() === "PRIVATE";
     return client;
   }
@@ -173,7 +194,8 @@ export class ZvolvClient {
     if (!this._auth) {
       this._auth = new AuthModule(
         this.httpClient,
-        this._workspace.workspaceInstance
+        this._workspace.workspaceInstance,
+        () => this.authCookieMode
       );
       this._auth.setMembershipLoader((userId) => this.workflow.getUserGroupsForUser(userId));
     }
@@ -261,7 +283,9 @@ export class ZvolvClient {
     if (!this.sessionGuardInstalled) {
       this.sessionGuardInstalled = true;
       this.httpClient.interceptors.response.use((response) => {
-        if (response?.data?.error && isSessionGoneCode(response.data.error_code)) {
+        // The logout call itself is left alone: logout() finishes its own clean-up (11955).
+        const isLogoutCall = String(response?.config?.url || "").endsWith(API_URLS_LEGACY.logout);
+        if (response?.data?.error && !isLogoutCall && isSessionGoneCode(response.data.error_code, this.authCookieMode)) {
           if (this._auth) {
             this._auth.userInstance = undefined;
           }

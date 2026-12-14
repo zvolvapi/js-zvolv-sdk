@@ -11,6 +11,7 @@ class MemoryStorage {
 }
 const g: any = globalThis;
 g.localStorage = new MemoryStorage();
+g.sessionStorage = new MemoryStorage();
 // axios (browser build path) parses URLs with an <a> element and reads window.location.
 function anchor() {
   const a: any = {

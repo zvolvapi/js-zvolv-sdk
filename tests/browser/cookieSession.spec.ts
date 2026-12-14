@@ -51,6 +51,7 @@ describe('11955 cookie login: session flows (browser storage)', () => {
 
   beforeEach(() => {
     localStorage.clear();
+    sessionStorage.clear();
     (document as any).cookie = '';
     reloads = 0;
     AuthModule.LOGOUT_TIMEOUT_MS = 5000;
@@ -89,6 +90,29 @@ describe('11955 cookie login: session flows (browser storage)', () => {
       setAuthCookieMode(true);
       const auth = new AuthModule(fakeServer().http, workspace);
       expect(auth.acceptLoginResponse({ error: false, otp_valid_time: 120, email: 'a@b.com' })).to.equal(false);
+    });
+
+    it('issue 1: login() returns the OTP step to the caller and stores nothing', async () => {
+      setAuthCookieMode(true);
+      const otpStep = { error: false, otp_valid_time: 120, email: 'a@b.com' };
+      const { http } = fakeServer(() => otpStep);
+      const auth = new AuthModule(http, workspace);
+      const res: any = await auth.login('a@b.com', 'pw');
+      expect(res).to.deep.equal(otpStep);
+      expect(raw('user')).to.equal(null);
+      expect(auth.userInstance).to.equal(undefined);
+    });
+
+    it('issue 8: a failed login keeps the server message (no "Error: Error:")', async () => {
+      for (const mode of [true, false]) {
+        setAuthCookieMode(mode);
+        const { http } = fakeServer(() => ({ error: true, message: 'Invalid credentials' }));
+        let caught: any;
+        try { await new AuthModule(http, workspace).login('a@b.com', 'bad'); } catch (e) { caught = e; }
+        expect(caught).to.be.instanceOf(Error);
+        expect(caught.message).to.equal('Invalid credentials');
+        expect(String(caught)).to.equal('Error: Invalid credentials');
+      }
     });
 
     it('server flag off by mistake: uses the token as before and sets the fallback note; no loop', async () => {
@@ -179,13 +203,60 @@ describe('11955 cookie login: session flows (browser storage)', () => {
       localStorage.setItem('ngStorage-userSession', raw('user') as string);
       setAuthCookieMode(true);
       const { http } = fakeServer();
-      expect(await new AuthModule(http, workspace).switchSessionModeIfNeeded({ reload })).to.equal(true);
+      expect(await new AuthModule(http, workspace).switchSessionModeIfNeeded({ reload, clearSharedSessions: true })).to.equal(true);
       expect(raw('ngStorage-userSession')).to.equal(null);
       expect(JSON.parse(raw('AkitaStores') as string)).to.not.have.property('auth');
       // what the IHCL app's localVariables() would copy back now: nothing
       expect(raw('user')).to.equal(null);
+      expect(await new AuthModule(http, workspace).switchSessionModeIfNeeded({ reload, clearSharedSessions: true })).to.equal(false);
+      expect(reloads).to.equal(1);
+    });
+
+    it('issue 3: without clearSharedSessions, zvolv-web\'s own session is never changed', async () => {
+      // zvolv-web logged in with cookies (marker in its keys); this app's config has the flag off
+      setAuthCookieMode(true);
+      persistUserToStorage({ loginToken: COOKIE_SESSION_MARKER, email: 'a@b.com' });
+      const v4Session = raw('user') as string;
+      localStorage.removeItem('user'); // zvolv-web writes no `user`
+      localStorage.setItem('ngStorage-userSession', v4Session);
+      const akitaBefore = raw('AkitaStores');
+      setAuthCookieMode(false);
+      const { http, calls } = fakeServer();
+      expect(await new AuthModule(http, workspace).switchSessionModeIfNeeded({ reload })).to.equal(false);
+      expect(raw('AkitaStores')).to.equal(akitaBefore);
+      expect(raw('ngStorage-userSession')).to.equal(v4Session);
+      expect(calls.length).to.equal(0);
+      expect(reloads).to.equal(0);
+    });
+
+    it('issue 3: this app\'s own session is switched, zvolv-web\'s different one kept', async () => {
+      // zvolv-web's session (marker) in AkitaStores.auth; this app stored its own old token in `user`
+      persistUserToStorage({ loginToken: COOKIE_SESSION_MARKER, email: 'v4@b.com' });
+      const v4Auth = JSON.parse(raw('AkitaStores') as string).auth;
+      localStorage.setItem('user', JSON.stringify({ loginToken: 'old.tok', email: 'a@b.com' }));
+      setAuthCookieMode(true);
+      const { http } = fakeServer();
+      expect(await new AuthModule(http, workspace).switchSessionModeIfNeeded({ reload })).to.equal(true);
+      expect(raw('user')).to.equal(null);
+      expect(JSON.parse(raw('AkitaStores') as string).auth).to.deep.equal(v4Auth);
+    });
+
+    it('a tab reloads for a switch only once: a session copied back after the reload is cleared without reloading', async () => {
+      // an app that copies a stale shared session into `user` at every start, without clearSharedSessions
+      persistUserToStorage({ loginToken: 'old.tok', email: 'a@b.com' });
+      const stale = raw('user') as string;
+      localStorage.setItem('ngStorage-userSession', stale);
+      setAuthCookieMode(true);
+      const { http, calls } = fakeServer();
+      expect(await new AuthModule(http, workspace).switchSessionModeIfNeeded({ reload })).to.equal(true);
+      localStorage.setItem('user', raw('ngStorage-userSession') as string); // the app's copy after the reload
       expect(await new AuthModule(http, workspace).switchSessionModeIfNeeded({ reload })).to.equal(false);
       expect(reloads).to.equal(1);
+      expect(raw('user')).to.equal(null);
+      expect(calls.filter((c) => c.url.endsWith('/user/logout')).length).to.equal(1);
+      // the guard is gone once the session matches, so a later change can switch again
+      expect(await new AuthModule(http, workspace).switchSessionModeIfNeeded({ reload })).to.equal(false);
+      expect(sessionStorage.getItem(AuthModule.SWITCH_GUARD_KEY)).to.equal(null);
     });
 
     it('keeps a matching (already switched) ngStorage-userSession and a string AkitaStores.auth', async () => {
@@ -354,6 +425,21 @@ describe('11955 cookie login: session flows (browser storage)', () => {
         await http.get('/rest/v17/x');
       });
       expect(reloads3).to.equal(1);
+      expect(raw('user')).to.equal(null);
+    });
+
+    it('issue 6: logout on an expired session finishes without the expired-session reload', async () => {
+      setAuthCookieMode(true);
+      persistUserToStorage({ loginToken: COOKIE_SESSION_MARKER, email: 'a@b.com' });
+      localStorage.setItem('language', 'en');
+      const srv = fakeServer((c) => (c.url.endsWith('/user/logout') ? { error: true, error_code: 3, message: 'Invalid login' } : { error: false }));
+      (srv.client as any)._workspace = { workspaceInstance: workspace };
+      srv.client.validate();
+      const auth = new AuthModule(srv.http, workspace);
+      auth.init();
+      const reloadsSeen = await withReloadSpy(async () => { await auth.logout(); });
+      expect(reloadsSeen).to.equal(0);
+      expect(srv.calls.filter((c) => c.url.endsWith('/user/logout')).length).to.equal(1);
       expect(raw('user')).to.equal(null);
     });
 

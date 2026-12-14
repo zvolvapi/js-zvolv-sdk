@@ -29,7 +29,10 @@ export const TOKEN_FALLBACK_KEY = "zvSdkAuthTokenFallback";
 
 let cookieMode = false;
 
-/** Turns cookie login on or off for this page (ZvolvClient.fromConfig sets it from config.json). */
+/**
+ * Turns cookie login on or off for this page: the default of every ZvolvClient that has no setting
+ * of its own (ZvolvClient.fromConfig and client.setAuthCookieMode() set one per client).
+ */
 export function setAuthCookieMode(enabled: boolean): void {
   cookieMode = enabled === true;
 }
@@ -205,12 +208,14 @@ function headerDelete(headers: any, name: string): void {
  *   from the CSRF cookie.
  * Requests to other hosts are never given credentials or the CSRF header.
  * A real token in a header (fallback session, the clean-switch revoke call) is left as it is.
+ * `mode`: the client's cookie mode (default: the page-wide setting).
  */
 export function applyCookieAuth<T extends { url?: string; baseURL?: string; method?: string; headers?: any; withCredentials?: boolean }>(
   config: T,
-  apiOrigin?: string
+  apiOrigin?: string,
+  mode: boolean = cookieMode
 ): T {
-  if (!cookieMode || !config) return config;
+  if (!mode || !config) return config;
   const url = config.url || "";
   if (!isOwnHostUrl(url, config.baseURL || apiOrigin)) return config;
   if (!config.headers) config.headers = {};
@@ -243,8 +248,8 @@ export const EXPIRED_LOGIN_TOKEN_CODE = 11;
  * before. Cookie mode: EXPIRED_LOGIN_TOKEN too (the expired cookie can only be replaced by a new
  * login, as zvolv-web does).
  */
-export function isSessionGoneCode(code: unknown): boolean {
+export function isSessionGoneCode(code: unknown, mode: boolean = getAuthCookieMode()): boolean {
   const n = Number(code);
-  if (n === INVALID_LOGIN_TOKEN_CODE) return code === INVALID_LOGIN_TOKEN_CODE || getAuthCookieMode();
-  return getAuthCookieMode() && n === EXPIRED_LOGIN_TOKEN_CODE;
+  if (n === INVALID_LOGIN_TOKEN_CODE) return code === INVALID_LOGIN_TOKEN_CODE || mode;
+  return mode && n === EXPIRED_LOGIN_TOKEN_CODE;
 }
