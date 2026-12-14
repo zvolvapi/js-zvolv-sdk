@@ -1,5 +1,6 @@
 import CryptoJS from "crypto-js";
 import { isBrowser } from "./client";
+import { fromStoredSession, toStoredSession } from "./authCookie";
 
 const DEVICE_KEY_SLOT = "zvDeviceKey";
 const PREFIX = "enc::";
@@ -205,7 +206,8 @@ export function decryptAuthObject<T>(data: T): T {
 
 export function persistUserToStorage(data: any): void {
   if (!isBrowser || !data || typeof data !== "object") return;
-  const encrypted = encryptAuthObject(data);
+  // 11955 cookie mode: the marker is stored under `cs`, never under `loginToken` (no-op otherwise)
+  const encrypted = toStoredSession(data, encryptAuthObject);
   localStorage.setItem(USER_SLOT, JSON.stringify(encrypted));
   let stores: Record<string, any> = {};
   try {
@@ -239,7 +241,7 @@ export function readUserFromStorage(): any | null {
   if (!user || typeof user !== "object" || Object.keys(user).length === 0) {
     return null;
   }
-  return decryptAuthObject(user);
+  return decryptAuthObject(fromStoredSession(user));
 }
 
 export function upgradeStoredPii(): void {

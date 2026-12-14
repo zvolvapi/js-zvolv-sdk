@@ -1,0 +1,5 @@
+{
+  "extension": ["ts"],
+  "spec": "tests/browser/**/*.spec.ts",
+  "require": ["tsx", "tests/browser/setup.ts"]
+}
