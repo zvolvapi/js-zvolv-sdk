@@ -2,6 +2,7 @@ import axios, { AxiosInstance } from "axios";
 import AuthModule from "./modules/auth";
 
 export * from "./helpers/crypto";
+export * from "./helpers/authCookie";
 export * from "./helpers/media";
 export * from "./helpers/batch";
 export { normalizeRole, isAdminRole, buildSession } from "./helpers/session";
@@ -25,6 +26,15 @@ export type {
   BudgetMargin,
 } from "./interfaces/budget.interface";
 import { buildMediaUrl, MediaRef } from "./helpers/media";
+import {
+  applyCookieAuth,
+  getAuthCookieMode,
+  isAuthCookieMode,
+  isOwnHostUrl,
+  REFRESH_LOGIN_TOKEN_CODE,
+  isSessionGoneCode,
+  setAuthCookieMode,
+} from "./helpers/authCookie";
 import WorkspaceModule from "./modules/workspace";
 import AnalyticsModule from "./modules/analytics";
 import FormModule from "./modules/forms";
@@ -57,6 +67,30 @@ export class ZvolvClient {
    */
   constructor(host: string, ssl: boolean = true) {
     this.httpClient = axios.create({ baseURL: ZvolvClient.baseUrl(host, ssl) });
+    // 11955 cookie login (no-op unless AUTH_COOKIE_ENABLED): no fake token headers, cookies + CSRF
+    // on own-host requests.
+    this.httpClient.interceptors.request.use((config) => applyCookieAuth(config, this.baseURL));
+    // 11955 cookie mode: REFRESH_LOGIN_TOKEN means the server already renewed the token in the
+    // cookie; never store new_login_token, just send the request once more.
+    this.httpClient.interceptors.response.use((response) => {
+      const config: any = response?.config;
+      if (
+        getAuthCookieMode() &&
+        config &&
+        !config.__zvRefreshRetried &&
+        response?.data?.error &&
+        Number(response.data.error_code) === REFRESH_LOGIN_TOKEN_CODE &&
+        isOwnHostUrl(config.url, config.baseURL || this.baseURL)
+      ) {
+        return this.httpClient.request({ ...config, __zvRefreshRetried: true });
+      }
+      return response;
+    });
+  }
+
+  /** Turns cookie login (AUTH_COOKIE_ENABLED) on or off; fromConfig does it from config.json. */
+  static setAuthCookieMode(enabled: boolean): void {
+    setAuthCookieMode(enabled);
   }
 
   /** "acme.zvolv.in" | "https://acme.zvolv.in/rest/" → "https://acme.zvolv.in". */
@@ -72,7 +106,14 @@ export class ZvolvClient {
    * HOST is the workspace API host; when it is empty the current page's origin is used
    * (browser only), so a build served from the workspace calls its own domain.
    */
-  static fromConfig(cfg: { HOST?: string; PROTOCOL?: string; DOMAIN?: string; AUTHENTICATION?: string }): ZvolvClient {
+  static fromConfig(cfg: {
+    HOST?: string;
+    PROTOCOL?: string;
+    DOMAIN?: string;
+    AUTHENTICATION?: string;
+    AUTH_COOKIE_ENABLED?: boolean | string;
+  }): ZvolvClient {
+    setAuthCookieMode(isAuthCookieMode(cfg));
     const client = ZvolvClient.clientFromConfig(cfg);
     client.privateMedia = String(cfg?.AUTHENTICATION ?? "").toUpperCase() === "PRIVATE";
     return client;
@@ -220,7 +261,7 @@ export class ZvolvClient {
     if (!this.sessionGuardInstalled) {
       this.sessionGuardInstalled = true;
       this.httpClient.interceptors.response.use((response) => {
-        if (response?.data?.error && response.data.error_code === 3) {
+        if (response?.data?.error && isSessionGoneCode(response.data.error_code)) {
           if (this._auth) {
             this._auth.userInstance = undefined;
           }

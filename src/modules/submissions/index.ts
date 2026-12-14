@@ -20,11 +20,14 @@ class SubmissionModule {
 
         const headers: Record<string, any> = {};
 
-        if (authRequired && this.auth?.userInstance?.loginToken) {
-            headers.Authorization = `Bearer ${this.auth.userInstance.loginToken}`;
+        // 11955 cookie mode: headerToken is "" (no Authorization; jwt "true" = session cookie); flag off: as before
+        const signedIn = !!this.auth?.userInstance?.loginToken;
+        const token = this.auth?.headerToken;
+        if (authRequired && signedIn) {
+            if (token) headers.Authorization = `Bearer ${token}`;
             headers.domain = this.workspaceInstance?.businessDomain;
-        } else if (this.auth?.userInstance?.loginToken) {
-            headers.jwt = this.auth.userInstance.loginToken;
+        } else if (signedIn) {
+            headers.jwt = token || "true";
             headers.businessDomain = this.workspaceInstance?.businessDomain;
             headers.device = getClientType();
             headers.businessTagId = this.workspaceInstance?.businessTagId;
