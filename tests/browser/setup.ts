@@ -25,3 +25,7 @@ function anchor() {
 g.document = { cookie: '', title: '', querySelector: () => null, createElement: anchor, head: { appendChild() {} } };
 g.location = { href: 'https://acme.zvolv.in/v5/', protocol: 'https:', host: 'acme.zvolv.in', reload() {} };
 g.window = g;
+// axios's browser check also reads navigator: built into Node 21+, missing on Node 20 (CI).
+if (typeof g.navigator === 'undefined') {
+  Object.defineProperty(g, 'navigator', { value: { product: '', userAgent: 'node' }, configurable: true, writable: true });
+}
